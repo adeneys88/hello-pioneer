@@ -25,8 +25,8 @@
       textarea { height: 100px; resize: vertical; }
       button {
         align-self: flex-start;
-        padding: 0.6rem 1.5rem;
-        font-size: 1rem;
+        padding: 0.5rem 1.25rem;
+        font-size: 0.95rem;
         background: #111;
         color: #fff;
         border: none;
@@ -34,7 +34,16 @@
         cursor: pointer;
       }
       button:disabled { opacity: 0.5; cursor: not-allowed; }
+      button.ghost {
+        background: none;
+        color: #666;
+        padding: 0.25rem 0;
+        font-size: 0.85rem;
+        text-decoration: underline;
+        cursor: pointer;
+      }
       #notes { margin-top: 2.5rem; display: flex; flex-direction: column; gap: 1rem; }
+      #status { font-size: 0.9rem; color: #666; min-height: 1.2em; }
       .note {
         border: 1px solid #e5e5e5;
         border-radius: 8px;
@@ -43,7 +52,20 @@
       .note h2 { margin: 0 0 0.25rem; font-size: 1.1rem; }
       .note p { margin: 0 0 0.5rem; color: #444; white-space: pre-wrap; }
       .note time { font-size: 0.8rem; color: #999; }
-      #status { font-size: 0.9rem; color: #666; min-height: 1.2em; }
+      .note-footer { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; }
+      .replies { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid #f0f0f0; display: flex; flex-direction: column; gap: 0.6rem; }
+      .reply {
+        background: #f9f9f9;
+        border-radius: 6px;
+        padding: 0.6rem 0.85rem;
+        font-size: 0.9rem;
+      }
+      .reply strong { display: block; margin-bottom: 0.15rem; }
+      .reply p { margin: 0 0 0.25rem; color: #444; white-space: pre-wrap; }
+      .reply time { font-size: 0.75rem; color: #aaa; }
+      .reply-form { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.4rem; }
+      .reply-form input { font-size: 0.9rem; padding: 0.4rem 0.6rem; }
+      .reply-form textarea { height: 70px; font-size: 0.9rem; padding: 0.4rem 0.6rem; }
     </style>
   </head>
   <body>
@@ -67,28 +89,88 @@
         return (str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       }
 
+      function renderReplyForm(parentId) {
+        return `
+          <form class="reply-form" data-parent="${parentId}">
+            <input type="text" class="reply-title" placeholder="Title" required />
+            <textarea class="reply-content" placeholder="Write a reply… (optional)"></textarea>
+            <button type="submit">Post reply</button>
+          </form>`;
+      }
+
+      function renderReplies(replies) {
+        if (!replies.length) return '';
+        return `<div class="replies">${replies.map(r => `
+          <div class="reply">
+            <strong>${escape(r.title)}</strong>
+            ${r.content ? `<p>${escape(r.content)}</p>` : ''}
+            <time>${new Date(r.created_at).toLocaleString()}</time>
+          </div>`).join('')}
+        </div>`;
+      }
+
       async function loadNotes() {
         const { data, error } = await client
           .from('notes')
-          .select('id, title, content, created_at')
-          .order('created_at', { ascending: false });
+          .select('id, title, content, created_at, parent_id')
+          .order('created_at', { ascending: true });
 
         const container = document.getElementById('notes');
         if (error) {
           container.innerHTML = `<p style="color:red">Failed to load notes: ${escape(error.message)}</p>`;
           return;
         }
-        if (!data.length) {
+
+        const top = data.filter(n => !n.parent_id).reverse();
+        const byParent = {};
+        data.filter(n => n.parent_id).forEach(r => {
+          (byParent[r.parent_id] ??= []).push(r);
+        });
+
+        if (!top.length) {
           container.innerHTML = '<p style="color:#999">No notes yet. Be the first!</p>';
           return;
         }
-        container.innerHTML = data.map(n => `
-          <div class="note">
+
+        container.innerHTML = top.map(n => `
+          <div class="note" id="note-${n.id}">
             <h2>${escape(n.title)}</h2>
             ${n.content ? `<p>${escape(n.content)}</p>` : ''}
-            <time>${new Date(n.created_at).toLocaleString()}</time>
-          </div>
-        `).join('');
+            <div class="note-footer">
+              <time>${new Date(n.created_at).toLocaleString()}</time>
+              <button class="ghost" data-reply-to="${n.id}">Reply</button>
+            </div>
+            ${renderReplies(byParent[n.id] ?? [])}
+          </div>`).join('');
+
+        container.querySelectorAll('[data-reply-to]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const noteEl = document.getElementById('note-' + btn.dataset.replyTo);
+            if (noteEl.querySelector('.reply-form')) return;
+            noteEl.insertAdjacentHTML('beforeend', renderReplyForm(btn.dataset.replyTo));
+            noteEl.querySelector('.reply-form').addEventListener('submit', submitReply);
+          });
+        });
+      }
+
+      async function submitReply(e) {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const parentId = form.dataset.parent;
+        const title   = form.querySelector('.reply-title').value.trim();
+        const content = form.querySelector('.reply-content').value.trim() || null;
+        if (!title) return;
+
+        const submitBtn = form.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+
+        const { error } = await client.from('notes').insert({ title, content, parent_id: parentId });
+        if (error) {
+          alert('Error: ' + error.message);
+          submitBtn.disabled = false;
+        } else {
+          await loadNotes();
+        }
       }
 
       const form = document.getElementById('note-form');
